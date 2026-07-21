@@ -1,0 +1,487 @@
+AWSTemplateFormatVersion: "2010-09-09"
+
+Description: >
+  Secure VPC Lab.
+  A highly available, multi-AZ VPC with a public web tier (Apache via User
+  Data) and a private application tier, managed exclusively through SSM
+  Session Manager - no key pair, no inbound SSH anywhere. Single
+  self-contained template (no nested stacks / no S3 dependency) so it can
+  be deployed directly by AWS CloudFormation Git sync.
+
+# ===========================================================================
+# Parameters
+# ===========================================================================
+
+Parameters:
+
+  EnvironmentName:
+    Type: String
+    Default: SecureVPCLab
+    Description: Prefix applied to the Name tag of every resource.
+
+  VpcCidr:
+    Type: String
+    Default: 10.0.0.0/16
+
+  PublicSubnetACidr:
+    Type: String
+    Default: 10.0.1.0/24
+
+  PublicSubnetBCidr:
+    Type: String
+    Default: 10.0.2.0/24
+
+  PrivateSubnetACidr:
+    Type: String
+    Default: 10.0.11.0/24
+
+  PrivateSubnetBCidr:
+    Type: String
+    Default: 10.0.12.0/24
+
+  FullName:
+    Type: String
+    Default: Thierry Kwizera
+    Description: Your full name, shown on the web server home page.
+
+  LabName:
+    Type: String
+    Default: Secure VPC CloudFormation Lab
+    Description: Lab name, shown on the web server home page.
+
+  InstanceType:
+    Type: String
+    Default: t3.micro
+
+  LatestAmiId:
+    Type: AWS::SSM::Parameter::Value<AWS::EC2::Image::Id>
+    Default: /aws/service/ami-amazon-linux-latest/amzn2-ami-hvm-x86_64-gp2
+    Description: Always resolves to the latest Amazon Linux 2 AMI for the deploying region.
+
+Resources:
+
+  # =========================================================================
+  # VPC
+  # =========================================================================
+
+  VPC:
+    Type: AWS::EC2::VPC
+    Properties:
+      CidrBlock: !Ref VpcCidr
+      EnableDnsSupport: true
+      EnableDnsHostnames: true
+      Tags:
+        - Key: Name
+          Value: !Sub "${EnvironmentName}-vpc"
+
+  # =========================================================================
+  # Internet Gateway
+  # =========================================================================
+
+  InternetGateway:
+    Type: AWS::EC2::InternetGateway
+    Properties:
+      Tags:
+        - Key: Name
+          Value: !Sub "${EnvironmentName}-igw"
+
+  VPCGatewayAttachment:
+    Type: AWS::EC2::VPCGatewayAttachment
+    Properties:
+      VpcId: !Ref VPC
+      InternetGatewayId: !Ref InternetGateway
+
+  # =========================================================================
+  # Public Subnets (one per AZ)
+  # =========================================================================
+
+  PublicSubnetA:
+    Type: AWS::EC2::Subnet
+    Properties:
+      VpcId: !Ref VPC
+      CidrBlock: !Ref PublicSubnetACidr
+      AvailabilityZone: !Select [0, !GetAZs ""]
+      MapPublicIpOnLaunch: true
+      Tags:
+        - Key: Name
+          Value: !Sub "${EnvironmentName}-public-subnet-a"
+
+  PublicSubnetB:
+    Type: AWS::EC2::Subnet
+    Properties:
+      VpcId: !Ref VPC
+      CidrBlock: !Ref PublicSubnetBCidr
+      AvailabilityZone: !Select [1, !GetAZs ""]
+      MapPublicIpOnLaunch: true
+      Tags:
+        - Key: Name
+          Value: !Sub "${EnvironmentName}-public-subnet-b"
+
+  # =========================================================================
+  # Private Subnets (one per AZ)
+  # =========================================================================
+
+  PrivateSubnetA:
+    Type: AWS::EC2::Subnet
+    Properties:
+      VpcId: !Ref VPC
+      CidrBlock: !Ref PrivateSubnetACidr
+      AvailabilityZone: !Select [0, !GetAZs ""]
+      MapPublicIpOnLaunch: false
+      Tags:
+        - Key: Name
+          Value: !Sub "${EnvironmentName}-private-subnet-a"
+
+  PrivateSubnetB:
+    Type: AWS::EC2::Subnet
+    Properties:
+      VpcId: !Ref VPC
+      CidrBlock: !Ref PrivateSubnetBCidr
+      AvailabilityZone: !Select [1, !GetAZs ""]
+      MapPublicIpOnLaunch: false
+      Tags:
+        - Key: Name
+          Value: !Sub "${EnvironmentName}-private-subnet-b"
+
+  # =========================================================================
+  # Route Tables - public (shared) + one private route table PER AZ so
+  # PrivateSubnetA only ever egresses through NatGatewayA and PrivateSubnetB
+  # only through NatGatewayB. No cross-AZ NAT dependency.
+  # =========================================================================
+
+  PublicRouteTable:
+    Type: AWS::EC2::RouteTable
+    Properties:
+      VpcId: !Ref VPC
+      Tags:
+        - Key: Name
+          Value: !Sub "${EnvironmentName}-public-rt"
+
+  PublicDefaultRoute:
+    Type: AWS::EC2::Route
+    DependsOn: VPCGatewayAttachment
+    Properties:
+      RouteTableId: !Ref PublicRouteTable
+      DestinationCidrBlock: 0.0.0.0/0
+      GatewayId: !Ref InternetGateway
+
+  PublicSubnetARouteTableAssociation:
+    Type: AWS::EC2::SubnetRouteTableAssociation
+    Properties:
+      SubnetId: !Ref PublicSubnetA
+      RouteTableId: !Ref PublicRouteTable
+
+  PublicSubnetBRouteTableAssociation:
+    Type: AWS::EC2::SubnetRouteTableAssociation
+    Properties:
+      SubnetId: !Ref PublicSubnetB
+      RouteTableId: !Ref PublicRouteTable
+
+  PrivateRouteTableA:
+    Type: AWS::EC2::RouteTable
+    Properties:
+      VpcId: !Ref VPC
+      Tags:
+        - Key: Name
+          Value: !Sub "${EnvironmentName}-private-rt-a"
+
+  PrivateDefaultRouteA:
+    Type: AWS::EC2::Route
+    Properties:
+      RouteTableId: !Ref PrivateRouteTableA
+      DestinationCidrBlock: 0.0.0.0/0
+      NatGatewayId: !Ref NatGatewayA
+
+  PrivateSubnetARouteTableAssociation:
+    Type: AWS::EC2::SubnetRouteTableAssociation
+    Properties:
+      SubnetId: !Ref PrivateSubnetA
+      RouteTableId: !Ref PrivateRouteTableA
+
+  PrivateRouteTableB:
+    Type: AWS::EC2::RouteTable
+    Properties:
+      VpcId: !Ref VPC
+      Tags:
+        - Key: Name
+          Value: !Sub "${EnvironmentName}-private-rt-b"
+
+  PrivateDefaultRouteB:
+    Type: AWS::EC2::Route
+    Properties:
+      RouteTableId: !Ref PrivateRouteTableB
+      DestinationCidrBlock: 0.0.0.0/0
+      NatGatewayId: !Ref NatGatewayB
+
+  PrivateSubnetBRouteTableAssociation:
+    Type: AWS::EC2::SubnetRouteTableAssociation
+    Properties:
+      SubnetId: !Ref PrivateSubnetB
+      RouteTableId: !Ref PrivateRouteTableB
+
+  # =========================================================================
+  # NAT Gateways - one per AZ, each in its own public subnet
+  # =========================================================================
+
+  NatGatewayAEIP:
+    Type: AWS::EC2::EIP
+    DependsOn: VPCGatewayAttachment
+    Properties:
+      Domain: vpc
+      Tags:
+        - Key: Name
+          Value: !Sub "${EnvironmentName}-nat-eip-a"
+
+  NatGatewayBEIP:
+    Type: AWS::EC2::EIP
+    DependsOn: VPCGatewayAttachment
+    Properties:
+      Domain: vpc
+      Tags:
+        - Key: Name
+          Value: !Sub "${EnvironmentName}-nat-eip-b"
+
+  NatGatewayA:
+    Type: AWS::EC2::NatGateway
+    Properties:
+      AllocationId: !GetAtt NatGatewayAEIP.AllocationId
+      SubnetId: !Ref PublicSubnetA
+      Tags:
+        - Key: Name
+          Value: !Sub "${EnvironmentName}-natgw-a"
+
+  NatGatewayB:
+    Type: AWS::EC2::NatGateway
+    Properties:
+      AllocationId: !GetAtt NatGatewayBEIP.AllocationId
+      SubnetId: !Ref PublicSubnetB
+      Tags:
+        - Key: Name
+          Value: !Sub "${EnvironmentName}-natgw-b"
+
+  # =========================================================================
+  # IAM Role for SSM - shared by all 4 instances, no key pair anywhere
+  # =========================================================================
+
+  SSMInstanceRole:
+    Type: AWS::IAM::Role
+    Properties:
+      RoleName: !Sub "${EnvironmentName}-ec2-ssm-role"
+      AssumeRolePolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service:
+                - ec2.amazonaws.com
+            Action:
+              - sts:AssumeRole
+      ManagedPolicyArns:
+        - arn:aws:iam::aws:policy/AmazonSSMManagedInstanceCore
+      Tags:
+        - Key: Name
+          Value: !Sub "${EnvironmentName}-ec2-ssm-role"
+
+  SSMInstanceProfile:
+    Type: AWS::IAM::InstanceProfile
+    Properties:
+      InstanceProfileName: !Sub "${EnvironmentName}-ec2-ssm-profile"
+      Roles:
+        - !Ref SSMInstanceRole
+
+  # =========================================================================
+  # Security Groups - least privilege, no inbound SSH anywhere
+  # =========================================================================
+
+  WebServerSecurityGroup:
+    Type: AWS::EC2::SecurityGroup
+    Properties:
+      GroupDescription: !Sub "${EnvironmentName} public web servers - HTTP + ICMP only, no SSH"
+      VpcId: !Ref VPC
+      SecurityGroupIngress:
+        - IpProtocol: tcp
+          FromPort: 80
+          ToPort: 80
+          CidrIp: 0.0.0.0/0
+          Description: Allow HTTP from the internet
+        - IpProtocol: icmp
+          FromPort: -1
+          ToPort: -1
+          CidrIp: !Ref VpcCidr
+          Description: Allow ping from within the VPC for reachability validation
+      SecurityGroupEgress:
+        - IpProtocol: "-1"
+          CidrIp: 0.0.0.0/0
+          Description: Allow all outbound traffic
+      Tags:
+        - Key: Name
+          Value: !Sub "${EnvironmentName}-web-sg"
+
+  AppServerSecurityGroup:
+    Type: AWS::EC2::SecurityGroup
+    Properties:
+      GroupDescription: !Sub "${EnvironmentName} private app servers - ICMP from web tier only, no SSH"
+      VpcId: !Ref VPC
+      SecurityGroupEgress:
+        - IpProtocol: "-1"
+          CidrIp: 0.0.0.0/0
+          Description: Allow all outbound traffic (e.g. via NAT Gateway for updates)
+      Tags:
+        - Key: Name
+          Value: !Sub "${EnvironmentName}-app-sg"
+
+  AppServerIngressIcmpFromWeb:
+    Type: AWS::EC2::SecurityGroupIngress
+    Properties:
+      GroupId: !Ref AppServerSecurityGroup
+      IpProtocol: icmp
+      FromPort: -1
+      ToPort: -1
+      SourceSecurityGroupId: !Ref WebServerSecurityGroup
+      Description: Allow ping only from instances in the web tier security group (least privilege - not the whole VPC CIDR)
+
+  # =========================================================================
+  # EC2 Instances - 2 public (Apache via User Data) + 2 private
+  # =========================================================================
+
+  WebServerA:
+    Type: AWS::EC2::Instance
+    Properties:
+      ImageId: !Ref LatestAmiId
+      InstanceType: !Ref InstanceType
+      SubnetId: !Ref PublicSubnetA
+      SecurityGroupIds:
+        - !Ref WebServerSecurityGroup
+      IamInstanceProfile: !Ref SSMInstanceProfile
+      UserData:
+        Fn::Base64: !Sub |
+          #!/bin/bash
+          yum update -y
+          yum install -y httpd
+          systemctl enable httpd
+          systemctl start httpd
+          cat > /var/www/html/index.html << 'EOF'
+          <html>
+            <head><title>${LabName}</title></head>
+            <body>
+              <h1>${FullName}</h1>
+              <h2>${LabName}</h2>
+              <p>Server: WebServerA (Availability Zone A)</p>
+            </body>
+          </html>
+          EOF
+      Tags:
+        - Key: Name
+          Value: !Sub "${EnvironmentName}-WebServerA"
+
+  WebServerB:
+    Type: AWS::EC2::Instance
+    Properties:
+      ImageId: !Ref LatestAmiId
+      InstanceType: !Ref InstanceType
+      SubnetId: !Ref PublicSubnetB
+      SecurityGroupIds:
+        - !Ref WebServerSecurityGroup
+      IamInstanceProfile: !Ref SSMInstanceProfile
+      UserData:
+        Fn::Base64: !Sub |
+          #!/bin/bash
+          yum update -y
+          yum install -y httpd
+          systemctl enable httpd
+          systemctl start httpd
+          cat > /var/www/html/index.html << 'EOF'
+          <html>
+            <head><title>${LabName}</title></head>
+            <body>
+              <h1>${FullName}</h1>
+              <h2>${LabName}</h2>
+              <p>Server: WebServerB (Availability Zone B)</p>
+            </body>
+          </html>
+          EOF
+      Tags:
+        - Key: Name
+          Value: !Sub "${EnvironmentName}-WebServerB"
+
+  AppServerA:
+    Type: AWS::EC2::Instance
+    Properties:
+      ImageId: !Ref LatestAmiId
+      InstanceType: !Ref InstanceType
+      SubnetId: !Ref PrivateSubnetA
+      SecurityGroupIds:
+        - !Ref AppServerSecurityGroup
+      IamInstanceProfile: !Ref SSMInstanceProfile
+      Tags:
+        - Key: Name
+          Value: !Sub "${EnvironmentName}-AppServerA"
+
+  AppServerB:
+    Type: AWS::EC2::Instance
+    Properties:
+      ImageId: !Ref LatestAmiId
+      InstanceType: !Ref InstanceType
+      SubnetId: !Ref PrivateSubnetB
+      SecurityGroupIds:
+        - !Ref AppServerSecurityGroup
+      IamInstanceProfile: !Ref SSMInstanceProfile
+      Tags:
+        - Key: Name
+          Value: !Sub "${EnvironmentName}-AppServerB"
+
+# ===========================================================================
+# Outputs
+# ===========================================================================
+
+Outputs:
+
+  VpcId:
+    Value: !Ref VPC
+
+  PublicSubnetAId:
+    Value: !Ref PublicSubnetA
+
+  PublicSubnetBId:
+    Value: !Ref PublicSubnetB
+
+  PrivateSubnetAId:
+    Value: !Ref PrivateSubnetA
+
+  PrivateSubnetBId:
+    Value: !Ref PrivateSubnetB
+
+  WebServerSecurityGroupId:
+    Value: !Ref WebServerSecurityGroup
+
+  AppServerSecurityGroupId:
+    Value: !Ref AppServerSecurityGroup
+
+  InstanceProfileName:
+    Value: !Ref SSMInstanceProfile
+
+  WebServerAInstanceId:
+    Value: !Ref WebServerA
+
+  WebServerBInstanceId:
+    Value: !Ref WebServerB
+
+  WebServerAPublicIp:
+    Description: Browse to http://<this-ip> to view WebServerA
+    Value: !GetAtt WebServerA.PublicIp
+
+  WebServerBPublicIp:
+    Description: Browse to http://<this-ip> to view WebServerB
+    Value: !GetAtt WebServerB.PublicIp
+
+  AppServerAInstanceId:
+    Value: !Ref AppServerA
+
+  AppServerBInstanceId:
+    Value: !Ref AppServerB
+
+  AppServerAPrivateIp:
+    Value: !GetAtt AppServerA.PrivateIp
+
+  AppServerBPrivateIp:
+    Value: !GetAtt AppServerB.PrivateIp
