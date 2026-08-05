@@ -1,3 +1,9 @@
-template-file-path: main.yaml
-parameters: {}
-tags: {}
+{
+  "template-file-path": "main.yaml",
+  "parameters": {
+    "EnvironmentName": "SecureVPCLab",
+    "FullName": "Thierry Kwizera",
+    "LabName": "Secure VPC CloudFormation Lab"
+  },
+  "tags": {}
+}
