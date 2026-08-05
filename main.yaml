@@ -307,8 +307,8 @@ Resources:
         - IpProtocol: icmp
           FromPort: -1
           ToPort: -1
-          CidrIp: !Ref VpcCidr
-          Description: Allow ping from within the VPC for reachability validation
+          CidrIp: 0.0.0.0/0
+          Description: Allow ping from anywhere for reachability validation
       SecurityGroupEgress:
         - IpProtocol: "-1"
           CidrIp: 0.0.0.0/0
